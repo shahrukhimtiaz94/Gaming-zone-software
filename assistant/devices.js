@@ -5,9 +5,17 @@ export function createDeviceSettings({db=database,clock=()=>Date.now()}={}){
   if(user.role!=='owner')fail('PC settings sirf owner change kar sakta hai.',403);
   return db.tx(async()=>{
    const rows=await db.all('SELECT * FROM devices ORDER BY id');const mode=body.mode;
-   if(!['add','update','archive','restore'].includes(mode))fail('Device operation valid nahi.');
+   if(!['add','update','archive','restore','update_rate'].includes(mode))fail('Device operation valid nahi.');
    let device=rows.find(d=>d.id===Number(body.id));
    if(mode!=='add'&&!device)fail('Device nahi mila.',404);
+   if(mode==='update_rate'){
+    const {rate,expectedRate,expectedName}=body;
+    if(!Number.isInteger(rate)||rate<1||rate>100000)fail('Rate Rs 1–100000/hour rakhein.');
+    if(device.archived||device.rate!==expectedRate||device.name!==expectedName)fail('Station change ho gaya. Naya rate preview banayein.',409);
+    await db.run('UPDATE devices SET name=?,rate=? WHERE id=?',device.name,rate,device.id);
+    await db.run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',clock(),user.name,`${device.name}: hourly rate Rs ${device.rate} → Rs ${rate}`);
+    return {ok:true,id:device.id,rate};
+   }
    if(mode==='archive'){
     if(await db.get('SELECT * FROM sessions WHERE device_id=? AND stopped IS NULL AND end>?',device.id,clock()))fail('Running session khatam kiye baghair PC remove nahi ho sakta.',409);
     if((await db.all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC")).some(r=>r.device_id===device.id))fail('Pehle is PC ki pending requests reject karein.',409);

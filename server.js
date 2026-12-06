@@ -134,11 +134,11 @@ if(route==='/api/assistant/confirm'){
   if(!supportedActions.has(proposed.action))fail('Action allowed nahi',403);
   if(proposed.action==='pay'&&u.role!=='owner')fail('Owner only',403);
   let status=0,captured;
-  await handler({url:'/api/'+proposed.action,method:'POST',headers:req.headers,socket:req.socket,body:JSON.parse(proposed.payload)}, {setHeader(){},writeHead(code){status=code;},end(text){captured=JSON.parse(text);}});
+  await handler({url:'/api/'+(proposed.action==='update_rate'?'devices':proposed.action),method:'POST',headers:req.headers,socket:req.socket,body:JSON.parse(proposed.payload)}, {setHeader(){},writeHead(code){status=code;},end(text){captured=JSON.parse(text);}});
   if(status<200||status>=300)throw Object.assign(new Error(captured?.error||'Action failed'),{status:status||503,expose:true});
   await run('UPDATE assistant_actions SET consumed=1 WHERE id=?',proposed.id);
   await log(u.name,`AI action confirmed by staff button: ${proposed.action}`);
-  return {ok:true,action:proposed.action,result:captured,message:proposed.action==='request'?'Pending booking request save ho gayi. Staff approval abhi baqi hai.':'Action server par apply ho gayi. Dashboard status check karein; device delivery alag hai.'};
+  return {ok:true,action:proposed.action,result:captured,message:proposed.action==='request'?'Pending booking request save ho gayi. Staff approval abhi baqi hai.':proposed.action==='update_rate'?`Hourly rate Rs ${captured.rate}/hour save ho gaya.`:'Action server par apply ho gayi. Dashboard status check karein; device delivery alag hai.'};
  });
  return respond(res,200,result);
 }
