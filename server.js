@@ -69,7 +69,14 @@ if(route==='/api/agent/poll'&&req.method==='POST'){
  const token=(req.headers.authorization||'').match(/^Bearer ([a-f0-9]{64})$/)?.[1];if(!token)fail('Device authentication required',401);
  const a=await get('SELECT * FROM agents WHERE key_hash=?',createHash('sha256').update(token).digest('hex'));if(!a)fail('Device key invalid or revoked',401);
  const reported=['blocked','enabled','error'].includes(body.state)?body.state:'error';
- await run('UPDATE agents SET last_seen=?,state=?,version=?,session_id=?,session_end=? WHERE device_id=? AND key_hash=?',now(),reported,String(body.version||'').slice(0,40),Number.isSafeInteger(body.sessionId)?body.sessionId:null,Number.isSafeInteger(body.sessionEnd)?body.sessionEnd:null,a.device_id,a.key_hash);
+ const version=String(body.version||'').slice(0,40);
+ const sessionId=Number.isSafeInteger(body.sessionId)?body.sessionId:null;
+ const sessionEnd=Number.isSafeInteger(body.sessionEnd)?body.sessionEnd:null;
+ const seen=now();
+ // Save state changes immediately and coalesce identical heartbeats.
+ if(a.last_seen==null||seen-a.last_seen>=20000||a.state!==reported||a.version!==version||a.session_id!==sessionId||a.session_end!==sessionEnd){
+  await run('UPDATE agents SET last_seen=?,state=?,version=?,session_id=?,session_end=? WHERE device_id=? AND key_hash=?',seen,reported,version,sessionId,sessionEnd,a.device_id,a.key_hash);
+ }
  if(a.state!==reported)await log(`Agent PC ${a.device_id}`,`Reported state: ${reported}`);
  const session=await active(a.device_id);
  // Key may have been rotated/revoked while awaiting a database query.
@@ -82,14 +89,18 @@ if(route==='/api/logout'&&req.method==='POST'){
  res.setHeader('Set-Cookie',`zone=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookie()}`);return respond(res,200,{ok:true});
 }
 if(route==='/api/state'){
+ const historyFrom=Number(url.searchParams.get('historyFrom'));
+ const hasHistoryRange=Number.isSafeInteger(historyFrom)&&historyFrom>0;
+ const historySql='SELECT sessions.*,users.name AS staff,devices.name AS device FROM sessions JOIN users ON users.id=approved_by JOIN devices ON devices.id=device_id';
+ const historyOrder=' ORDER BY sessions.start DESC,sessions.id DESC LIMIT 5000';
  const allDevices=await all('SELECT * FROM devices ORDER BY id'),devices=allDevices.filter(d=>!d.archived);
  const [agents,liveSessions]=await Promise.all([
   all('SELECT device_id,last_seen,state,version,session_id,session_end FROM agents'),
   all('SELECT * FROM sessions WHERE stopped IS NULL AND end>?',now())
  ]);
  const agentByDevice=new Map(agents.map(a=>[a.device_id,a]));const sessionByDevice=new Map(liveSessions.map(s=>[s.device_id,s]));
- const snapshots=devices.map(d=>{const a=agentByDevice.get(d.id);return {...d,session:sessionByDevice.get(d.id)||null,agent:a?{...a,online:a.last_seen!=null&&now()-a.last_seen<20000}:null};});
- return respond(res,200,{devices:snapshots,allDevices:u.role==='owner'?allDevices:undefined,requests:await all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC"),sessions:url.searchParams.get('history')==='0'?undefined:await all('SELECT sessions.*,users.name AS staff,devices.name AS device FROM sessions JOIN users ON users.id=approved_by JOIN devices ON devices.id=device_id ORDER BY sessions.start DESC,sessions.id DESC LIMIT 5000'),audit:url.searchParams.get('audit')==='0'?undefined:u.role==='owner'?await all('SELECT * FROM audit ORDER BY id DESC LIMIT 100'):[]});
+ const snapshots=devices.map(d=>{const a=agentByDevice.get(d.id);return {...d,session:sessionByDevice.get(d.id)||null,agent:a?{...a,online:a.last_seen!=null&&now()-a.last_seen<35000}:null};});
+ return respond(res,200,{devices:snapshots,allDevices:u.role==='owner'?allDevices:undefined,requests:await all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC"),sessions:url.searchParams.get('history')==='0'?undefined:hasHistoryRange?await all(historySql+' WHERE sessions.end>?'+historyOrder,historyFrom):await all(historySql+historyOrder),audit:url.searchParams.get('audit')==='0'?undefined:u.role==='owner'?await all('SELECT * FROM audit ORDER BY id DESC LIMIT 100'):[]});
 }
 if(req.method!=='POST')fail('Not found',404);
 if(route==='/api/devices'){return respond(res,200,await manageDevices(body,u));}

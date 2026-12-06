@@ -31,7 +31,10 @@ test('authenticated booking, authorization, billing and durable history',async()
  assert.match(key,/^[a-f0-9]{64}$/);
  let poll=(await call('agent/poll',{state:'blocked',version:'test'},null,key));
  assert.equal(poll.status,200);assert.equal(poll.data.device,1);assert.equal(poll.data.session,null);
- assert.equal((await call('state',null,owner)).data.devices[0].agent.online,true);
+ const initialAgent=(await call('state',null,owner)).data.devices[0].agent;
+ assert.equal(initialAgent.online,true);
+ assert.equal((await call('agent/poll',{state:'blocked',version:'test'},null,key)).status,200);
+ assert.equal((await call('state',null,owner)).data.devices[0].agent.last_seen,initialAgent.last_seen);
  assert.equal((await call('request',{device:1,customer:'Ahmed',minutes:60},staff)).status,200);
  let s=(await call('state',null,owner)).data;assert.equal(s.devices[0].session,null);assert.equal(s.requests.length,1);assert.equal((await call('agent/poll',{state:'blocked'},null,key)).data.session,null);
  assert.equal((await call('approve',{id:s.requests[0].id},staff)).status,200);
@@ -40,6 +43,8 @@ test('authenticated booking, authorization, billing and durable history',async()
  assert.ok(!JSON.stringify(s).includes(key));
  const lite=await call('state?history=0&audit=0',null,owner);assert.equal(lite.status,200);assert.equal(lite.data.devices[0].session.customer,'Ahmed');assert.equal('sessions' in lite.data,false);assert.equal('audit' in lite.data,false);assert.ok(!JSON.stringify(lite.data).includes('key_hash'));
  const sessionId=s.sessions[0].id,originalEnd=s.sessions[0].end;
+ assert.deepEqual((await call('state?audit=0&historyFrom='+(originalEnd-1),null,owner)).data.sessions.map(session=>session.id),[sessionId]);
+ assert.deepEqual((await call('state?audit=0&historyFrom='+originalEnd,null,owner)).data.sessions,[]);
  assert.equal((await call('extend',{id:sessionId,minutes:60,expectedEnd:originalEnd})).status,401);
  assert.equal((await call('extend',{id:sessionId,minutes:60,expectedEnd:originalEnd},null,key)).status,401);
  assert.equal((await call('extend',{id:sessionId,minutes:-5,expectedEnd:originalEnd},staff)).status,400);

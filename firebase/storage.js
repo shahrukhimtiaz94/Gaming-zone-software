@@ -40,7 +40,10 @@ export async function all(sql,...v){
  if(sql==="SELECT * FROM requests WHERE status='pending' ORDER BY id DESC")return rows('requests',tableRef('requests').where('status','==','pending').orderBy('id','desc'),r=>r.status==='pending',desc('id'),Infinity,()=>snapshot(tableRef('requests').where('status','==','pending')));
  if(sql==='SELECT * FROM audit ORDER BY id DESC LIMIT 100')return rows('audit',tableRef('audit').orderBy('id','desc').limit(100),()=>true,desc('id'),100);
  if(sql.startsWith('SELECT sessions.*,users.name AS staff,devices.name AS device ')){
-  const sessions=await rows('sessions',tableRef('sessions').orderBy('start','desc').orderBy('id','desc').limit(5000),()=>true,desc('start','id'),5000,()=>snapshot(tableRef('sessions').orderBy('start','desc').limit(5000)));
+  const ref=tableRef('sessions');
+  const sessions=sql.includes(' WHERE sessions.end>?')
+   ?await rows('sessions',ref.where('end','>',v[0]).orderBy('end','desc').limit(5000),s=>s.end>v[0],desc('start','id'),5000)
+   :await rows('sessions',ref.orderBy('start','desc').orderBy('id','desc').limit(5000),()=>true,desc('start','id'),5000,()=>snapshot(ref.orderBy('start','desc').limit(5000)));
   const people=new Map(),devices=new Map();
   const person=id=>{if(!people.has(id))people.set(id,document('users',id));return people.get(id);};
   const device=id=>{if(!devices.has(id))devices.set(id,document('devices',id));return devices.get(id);};
