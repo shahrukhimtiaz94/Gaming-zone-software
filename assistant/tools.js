@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import * as database from '../storage.js';
 export const reportSQL='SELECT sessions.*,users.name AS staff,devices.name AS device FROM sessions JOIN users ON users.id=approved_by JOIN devices ON devices.id=device_id ORDER BY sessions.start DESC,sessions.id DESC LIMIT 5000';
-export const supportedActions=new Set(['request','approve','extend','stop','pay','reject']);
+export const supportedActions=new Set(['request','approve','extend','stop','pay','reject','update_rate']);
 const toolError=message=>Object.assign(new Error(message),{expose:true});
 const bill=s=>(s.end-s.start)/3600000*s.rate;
 export function periodStart(period,time=Date.now()){
@@ -13,7 +13,15 @@ export function createZoneTools({db=database,clock=()=>Date.now()}={}){
  async function prepare(args,user){
   const action=args.action;if(!supportedActions.has(action))throw toolError('Action supported nahi.');if(action==='pay'&&user.role!=='owner')throw toolError('Payment marking sirf owner kar sakta hai.');
   let payload,summary;
-  if(action==='request'){
+  if(action==='update_rate'){
+   if(user.role!=='owner')throw toolError('Hourly rate sirf owner change kar sakta hai.');
+   const {device,rate}=args;
+   if(!Number.isInteger(device)||!Number.isInteger(rate)||rate<1||rate>100000)throw toolError('Valid station aur Rs 1–100000/hour rate chahiye.');
+   const station=await db.get('SELECT * FROM devices WHERE id=?',device);
+   if(!station||station.archived)throw toolError('Active station nahi mila.');
+   payload={mode:'update_rate',id:device,rate,expectedRate:station.rate,expectedName:station.name};
+   summary=`${station.name}: Rs ${station.rate}/hour → Rs ${rate}/hour. Naya rate future session starts par apply hoga.`;
+  }else if(action==='request'){
    const device=Number(args.device),minutes=Number(args.minutes),customer=String(args.customer||'').trim();
    if(!Number.isInteger(device)||!Number.isInteger(minutes)||minutes<5||minutes>720||!customer||customer.length>80)throw toolError('Valid station, customer name aur 5–720 minutes chahiye.');
    const d=await db.get('SELECT * FROM devices WHERE id=?',device);if(!d||d.archived)throw toolError('Active station nahi mila.');if(await active(device))throw toolError('Station busy hai. Doosra PC choose karein.');
