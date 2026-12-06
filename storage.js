@@ -40,7 +40,7 @@ async function query(sql, values = [], mode = 'all') {
   if (remote) {
     // Fully qualify only our tables: a dedicated schema avoids touching existing app tables.
     sql = sql.replace(/\bend\b/g, '"end"');
-    sql = sql.replace(/\b(users|tokens|devices|requests|sessions|agents|audit|login_attempts|assistant_actions)\b/g, 'nexus_zone.$1');
+    sql = sql.replace(/\b(users|tokens|devices|requests|sessions|agents|audit|login_attempts|assistant_actions|booking_prices)\b/g, 'nexus_zone.$1');
     const insert = mode === 'run' && /^INSERT INTO (?:nexus_zone\.)?(users|devices|requests|sessions|audit)\b/i.test(sql);
     if (insert) sql += ' RETURNING id';
     const result = await (client || pool).query(placeholders(sql), values);
@@ -92,6 +92,7 @@ async function initialize() {
       `agents(device_id INTEGER PRIMARY KEY,key_hash TEXT NOT NULL,last_seen ${time},state TEXT,version TEXT)`,
       `audit(id ${id},time ${time},actor TEXT,action TEXT)`,
       `login_attempts(identity TEXT PRIMARY KEY,attempts INTEGER,window_start ${time})`,
+      'booking_prices(id INTEGER PRIMARY KEY,prices TEXT NOT NULL)',
       `assistant_actions(id TEXT PRIMARY KEY,user_id INTEGER,action TEXT,payload TEXT,expires ${time},consumed INTEGER DEFAULT 0)`
     ];
     for (let definition of definitions) {
@@ -115,6 +116,10 @@ async function initialize() {
     if (!(await columns('devices')).includes('archived')) {
       if (remote) await context.getStore().query('ALTER TABLE nexus_zone.devices ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
       else sqlite.exec('ALTER TABLE devices ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!(await columns('sessions')).includes('booked_total')) {
+      if (remote) await context.getStore().query(`ALTER TABLE nexus_zone.sessions ADD COLUMN booked_total ${real}`);
+      else sqlite.exec('ALTER TABLE sessions ADD COLUMN booked_total REAL');
     }
     if (!(await columns('sessions')).includes('paid_amount')) {
       if (remote) await context.getStore().query(`ALTER TABLE nexus_zone.sessions ADD COLUMN paid_amount ${real} NOT NULL DEFAULT 0`);

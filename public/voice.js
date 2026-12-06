@@ -1,3 +1,4 @@
+import {bookingPrice} from './pricing.js';
 import {VoiceBookingDialogue} from './voice-dialogue.js';
 import {wakeCommand,endsConversation,disablesHandsFree} from './wake-word.js';
 
@@ -147,7 +148,7 @@ export class VoiceAssistant{
    // Cancellation before the network write really prevents submission.
    if(!this.active||turn!==this.turn)return;
    const device=devices.find(d=>d.id===step.draft.device);
-   if(!device||device.session||device.rate!==step.rate){
+   if(!device||device.session||Math.round(bookingPrice(device.bookingPrices,step.draft.minutes,device.rate))!==step.quotedBill){
     this.dialogue.devices=devices;this.dialogue.phase='confirm';this.submitting=false;this.onSubmitting(false);await this.present(this.dialogue.next());return;
    }
    await this.createRequest({...step.draft});

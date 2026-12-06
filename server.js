@@ -9,6 +9,8 @@ import { synthesizeUrdu } from './firebase/speech.js';
 import {createAgent,createGeminiClient} from './assistant/gemini.js';
 import {zoneTools,supportedActions,stationActions} from './assistant/tools.js';
 import {handsFree} from './assistant/hands-free.js';
+import {bookingPrice,priceDurations,sessionBill,stationPrices} from './public/pricing.js';
+import {readPrices} from './assistant/pricing.js';
 import {manageDevices} from './assistant/devices.js';
 const chatAgent=createAgent({generate:createGeminiClient(),execute:zoneTools});
 const root=fileURLToPath(new URL('.',import.meta.url));
@@ -25,7 +27,7 @@ const secureCookie=()=>process.env.COOKIE_SECURE==='1'||Boolean(process.env.VERC
 export default async function handler(req,res){try{
 res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','same-origin');
 const url=new URL(req.url,'http://localhost');
-if(!url.pathname.startsWith('/api/')){const file={'/':'index.html','/app.js':'app.js','/api-response.js':'api-response.js','/voice.js':'voice.js','/wake-word.js':'wake-word.js','/ai-agent.js':'ai-agent.js','/voice-dialogue.js':'voice-dialogue.js','/style.css':'style.css'}[url.pathname];if(!file){res.writeHead(404);return res.end();}res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');return res.end(readFileSync(`${root}public/${file}`));}
+if(!url.pathname.startsWith('/api/')){const file={'/':'index.html','/app.js':'app.js','/api-response.js':'api-response.js','/voice.js':'voice.js','/wake-word.js':'wake-word.js','/ai-agent.js':'ai-agent.js','/voice-dialogue.js':'voice-dialogue.js','/pricing.js':'pricing.js','/style.css':'style.css'}[url.pathname];if(!file){res.writeHead(404);return res.end();}res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');return res.end(readFileSync(`${root}public/${file}`));}
 let body={};
 if(req.method==='POST'){
  if(req.headers.origin&&req.headers.origin!==`${req.headers['x-forwarded-proto']==='https'?'https':'http'}://${req.headers.host}`)fail('Invalid origin',403);
@@ -100,9 +102,33 @@ if(route==='/api/state'){
  ]);
  const agentByDevice=new Map(agents.map(a=>[a.device_id,a]));const sessionByDevice=new Map(liveSessions.map(s=>[s.device_id,s]));
  const snapshots=devices.map(d=>{const a=agentByDevice.get(d.id);return {...d,session:sessionByDevice.get(d.id)||null,agent:a?{...a,online:a.last_seen!=null&&now()-a.last_seen<35000}:null};});
- return respond(res,200,{devices:snapshots,allDevices:u.role==='owner'?allDevices:undefined,requests:await all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC"),sessions:url.searchParams.get('history')==='0'?undefined:hasHistoryRange?await all(historySql+' WHERE sessions.end>?'+historyOrder,historyFrom):await all(historySql+historyOrder),audit:url.searchParams.get('audit')==='0'?undefined:u.role==='owner'?await all('SELECT * FROM audit ORDER BY id DESC LIMIT 100'):[]});
+ return respond(res,200,{prices:await readPrices({get}),devices:snapshots,allDevices:u.role==='owner'?allDevices:undefined,requests:await all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC"),sessions:url.searchParams.get('history')==='0'?undefined:hasHistoryRange?await all(historySql+' WHERE sessions.end>?'+historyOrder,historyFrom):await all(historySql+historyOrder),audit:url.searchParams.get('audit')==='0'?undefined:u.role==='owner'?await all('SELECT * FROM audit ORDER BY id DESC LIMIT 100'):[]});
 }
 if(req.method!=='POST')fail('Not found',404);
+if(route==='/api/booking-prices'){
+ if(u.role!=='owner')fail('Booking prices sirf owner change kar sakta hai.',403);
+ const deviceId=body.deviceId??null;
+ if(deviceId!==null&&!Number.isInteger(deviceId))fail('Valid PC select karein.');
+ const prices={};
+ for(const minutes of priceDurations){
+  const price=body.prices?.[minutes];
+  if(price==null&&minutes===120)continue;
+  if(!Number.isInteger(price)||price<1||price>100000)fail('Price Rs 1–100000 rakhein.');
+  prices[minutes]=price;
+ }
+ const config=await tx(async()=>{
+  const station=deviceId===null?null:await get('SELECT * FROM devices WHERE id=?',deviceId);
+  if(deviceId!==null&&(!station||station.kind!=='PC'||station.archived))fail('Active PC select karein.');
+  const previous=await get('SELECT * FROM booking_prices WHERE id=?',1);
+  const current=await readPrices({get});
+  const updated=station?{...current,byDevice:{...current.byDevice,[station.id]:prices}}:{all:prices,byDevice:{}};
+  if(previous)await run('UPDATE booking_prices SET prices=? WHERE id=?',JSON.stringify(updated),1);
+  else await run('INSERT INTO booking_prices(id,prices) VALUES(?,?)',1,JSON.stringify(updated));
+  await log(u.name,`Booking prices updated for ${station?.name??'all PCs'}: ${Object.entries(prices).map(([minutes,price])=>`${minutes} min Rs ${price}`).join(', ')}`);
+  return updated;
+ });
+ return respond(res,200,{ok:true,prices:config});
+}
 if(route==='/api/devices'){return respond(res,200,await manageDevices(body,u));}
 if(route==='/api/assistant/handsfree'){
  const token=(req.headers.cookie||'').match(/(?:^|;\s*)zone=([^;]+)/)?.[1]||'';
@@ -173,7 +199,8 @@ if(route==='/api/request'){
  await tx(async()=>{
   const r=await get("SELECT * FROM requests WHERE id=? AND status='pending'",Number(body.id));if(!r)fail('Request available nahi');if(await active(r.device_id))fail('Device busy hai',409);
   const d=await get('SELECT * FROM devices WHERE id=?',r.device_id),start=now();if(!d||d.archived)fail('Device removed hai. Request start nahi ho sakti.',409);
-  await run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by) VALUES(?,?,?,?,?,?)',d.id,r.customer,start,start+r.minutes*60000,d.rate,u.id);
+  const total=bookingPrice(stationPrices(await readPrices({get}),d),r.minutes,d.rate);
+  await run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by,booked_total) VALUES(?,?,?,?,?,?,?)',d.id,r.customer,start,start+r.minutes*60000,d.rate,u.id,total);
   await run("UPDATE requests SET status='approved' WHERE id=?",r.id);await log(u.name,`${d.name}: approved ${r.customer}, ${r.minutes} min`);
  });
 }else if(route==='/api/extend'){
@@ -182,9 +209,11 @@ if(route==='/api/request'){
   const s=await get('SELECT * FROM sessions WHERE id=?',Number(body.id));if(!s||s.stopped!==null)fail('Session ended manually; nayi booking banayein',409);if(s.end!==body.expectedEnd)fail('Time already changed; refresh karein',409);
   const latest=await get('SELECT id FROM sessions WHERE device_id=? ORDER BY start DESC,id DESC LIMIT 1',s.device_id);if(latest.id!==s.id)fail('Is PC par newer booking hai; purani session extend nahi ho sakti',409);
   const current=await active(s.device_id),time=now();if(current&&current.id!==s.id)fail('PC doosray session mein busy hai',409);
+  const station=await get('SELECT * FROM devices WHERE id=?',s.device_id);
+  const extra=bookingPrice(stationPrices(await readPrices({get}),station),minutes,s.rate);
   let id=s.id;
-  if(s.end>time){if(s.end+minutes*60000-s.start>43200000)fail('Ek session maximum 12 ghante; nayi booking banayein');await run('UPDATE sessions SET end=end+?,paid=0 WHERE id=?',minutes*60000,s.id);}
-  else{const r=await run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by) VALUES(?,?,?,?,?,?)',s.device_id,s.customer,time,time+minutes*60000,s.rate,u.id);id=Number(r.lastInsertRowid);}
+  if(s.end>time){if(s.end+minutes*60000-s.start>43200000)fail('Ek session maximum 12 ghante; nayi booking banayein');await run('UPDATE sessions SET end=end+?,paid=0,booked_total=? WHERE id=?',minutes*60000,sessionBill(s)+extra,s.id);}
+  else{const r=await run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by,booked_total) VALUES(?,?,?,?,?,?,?)',s.device_id,s.customer,time,time+minutes*60000,s.rate,u.id,extra);id=Number(r.lastInsertRowid);}
   await log(u.name,`Session ${s.id}: +${minutes} min approved; session ${id}. Agent confirmation pending.`);return id;
  });return respond(res,200,{ok:true,id,delivery:'pending',message:'Time saved. PC par apply hone ke liye agent ka server se connection zaroori hai.'});
 }else if(route==='/api/reject'){
@@ -193,7 +222,7 @@ if(route==='/api/request'){
  await tx(async()=>{const s=await get('SELECT * FROM sessions WHERE id=?',Number(body.id));if(!s||s.stopped||s.end<=now())fail('Active session nahi mila');await run('UPDATE sessions SET stopped=? WHERE id=?',now(),s.id);await log(u.name,`Session ${s.id} stopped early; booked bill retained`);});
 }else if(route==='/api/pay'){
  if(u.role!=='owner')fail('Owner approval required',403);
- await tx(async()=>{const s=await get('SELECT * FROM sessions WHERE id=?',Number(body.id));if(!s)fail('Session nahi mila');if(!s.paid){const total=(s.end-s.start)/3600000*s.rate,extra=total-s.paid_amount;await run('UPDATE sessions SET paid=1,paid_amount=? WHERE id=?',total,s.id);await log(u.name,`Session ${s.id}: payment received ${extra}; total received ${total}`);}});
+ await tx(async()=>{const s=await get('SELECT * FROM sessions WHERE id=?',Number(body.id));if(!s)fail('Session nahi mila');if(!s.paid){const total=sessionBill(s),extra=total-s.paid_amount;await run('UPDATE sessions SET paid=1,paid_amount=? WHERE id=?',total,s.id);await log(u.name,`Session ${s.id}: payment received ${extra}; total received ${total}`);}});
 }else if(route==='/api/staff'){
  if(u.role!=='owner')fail('Owner only',403);validatePassword(body.password);const name=String(body.name||'').trim();if(!name||name.length>80)fail('Valid naam chahiye');
  await tx(async()=>{if(await get('SELECT id FROM users WHERE name=?',name))fail('Ye naam pehle se use ho raha hai',409);await credentials(name,body.password,'staff');await log(u.name,`Staff account created: ${name}`);});

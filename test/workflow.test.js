@@ -56,10 +56,10 @@ test('authenticated booking, authorization, billing and durable history',async()
  assert.equal((await call('extend',{id:sessionId,minutes:720,expectedEnd:poll.data.session.end},staff)).status,400);
  // Paid time must stay credited if staff approves additional time.
  await call('pay',{id:sessionId},owner);
- let paid=(await call('state',null,owner)).data.sessions[0];assert.equal(paid.paid_amount,600);
+ let paid=(await call('state',null,owner)).data.sessions[0];assert.equal(paid.paid_amount,300);
  await call('extend',{id:sessionId,minutes:60,expectedEnd:paid.end},staff);
- paid=(await call('state',null,owner)).data.sessions[0];assert.equal(paid.paid,0);assert.equal(paid.paid_amount,600);
- assert.equal((paid.end-paid.start)/3600000*paid.rate-paid.paid_amount,300);
+ paid=(await call('state',null,owner)).data.sessions[0];assert.equal(paid.paid,0);assert.equal(paid.paid_amount,300);
+ assert.equal(paid.booked_total-paid.paid_amount,150);
  // Acknowledge that the device actually received the new end; saving alone is insufficient.
  await call('agent/poll',{state:'enabled',sessionId,sessionEnd:paid.end},null,key);
  assert.equal((await call('state',null,owner)).data.devices[0].agent.session_end,paid.end);

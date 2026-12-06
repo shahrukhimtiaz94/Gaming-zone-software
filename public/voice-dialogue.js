@@ -1,3 +1,4 @@
+import {bookingPrice} from './pricing.js';
 const words=new Map(Object.entries({one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19,twenty:20,thirty:30,forty:40,fortyfive:45,fifty:50,sixty:60,ek:1,aik:1,do:2,teen:3,char:4,chaar:4,panch:5,paanch:5,che:6,chhe:6,saat:7,aath:8,nau:9,das:10,barah:12,pandra:15,tees:30,saath:60,'ایک':1,'دو':2,'تین':3,'چار':4,'پانچ':5,'چھ':6,'سات':7,'آٹھ':8,'نو':9,'دس':10,'بارہ':12,'پندرہ':15,'تیس':30,'ساٹھ':60,'एक':1,'दो':2,'तीन':3,'चार':4,'पांच':5,'पाँच':5,'छह':6,'सात':7,'आठ':8,'नौ':9,'दस':10,'तीस':30,'साठ':60}));
 const unit='(?:hours?|hrs?|ghant(?:a|ay|e|ey)?|گھنٹ[ہھےے]|گھنٹے|گھنٹہ|घंटे|घंटा|घण्टे)';
 const minuteUnit='(?:minutes?|mins?|منٹ|मिनट)';
@@ -28,7 +29,7 @@ export class VoiceBookingDialogue{
   if(d.session){this.draft.device=null;this.phase='device';return prompt(`${d.name} busy hai. Koi doosra station batayein.`,`${d.name} is busy. Please choose another station.`,`${d.name} ابھی مصروف ہے۔ کوئی دوسرا اسٹیشن بتائیں۔`,`${d.name} अभी व्यस्त है। दूसरा स्टेशन बताएं।`);}
   if(!Number.isInteger(this.draft.minutes)||this.draft.minutes<5||this.draft.minutes>720){this.draft.minutes=null;this.phase='duration';return prompt(`${d.name} free hai. Kitni der? Misal: one hour ya thirty minutes.`,`${d.name} is available. How long? For example, one hour or thirty minutes.`,`${d.name} خالی ہے۔ کتنی دیر کے لیے؟ مثلاً ایک گھنٹہ یا تیس منٹ۔`,`${d.name} खाली है। कितनी देर के लिए? जैसे एक घंटा या तीस मिनट।`);}
   if(!this.draft.customer){this.phase='customer';return prompt(`${d.name}, ${this.draft.minutes} minutes. Customer ka naam kya hai?`,`${d.name}, for ${this.draft.minutes} minutes. What is the customer's name?`,`${d.name}، ${this.draft.minutes} منٹ۔ کسٹمر کا نام کیا ہے؟`,`${d.name}, ${this.draft.minutes} मिनट। ग्राहक का नाम क्या है?`);}
-  this.phase='confirm';this.rate=d.rate;const bill=Math.round(this.draft.minutes/60*d.rate),name=this.draft.customer;
+  this.phase='confirm';this.rate=d.rate;const bill=Math.round(bookingPrice(d.bookingPrices,this.draft.minutes,d.rate)),name=this.draft.customer;this.quotedBill=bill;
   return prompt(`${name}: ${d.name}, ${this.draft.minutes} minutes, ${bill} rupay. Request banane ke liye "haan" ya "yes" kahein. PC staff approval ke baad chalega.`,`${name}, ${d.name}, ${this.draft.minutes} minutes. Total ${bill} rupees. Say yes to create the request, or cancel. Staff must separately approve the session.`,`${name}، ${d.name}، ${this.draft.minutes} منٹ، کل ${bill} روپے۔ درخواست بنانے کے لیے ہاں کہیں، یا منسوخ کریں۔ سیشن اسٹاف کی الگ منظوری کے بعد شروع ہوگا۔`,`${name}, ${d.name}, ${this.draft.minutes} मिनट, कुल ${bill} रुपये। अनुरोध बनाने के लिए हाँ कहें या रद्द करें। सेशन स्टाफ की अलग मंजूरी के बाद शुरू होगा।`);
  }
  receive(text){
@@ -42,7 +43,7 @@ export class VoiceBookingDialogue{
   if(parsed.minutes!==null){this.draft.minutes=parsed.minutes;changed=true;}
   else if(this.phase==='duration'&&/^\d+$/.test(normalize(raw))){this.draft.minutes=Number(normalize(raw));changed=true;}
   if(this.phase==='confirm'&&!changed){
-   if(confirmation(raw)){this.phase='submitting';return {...prompt('Request save ho rahi hai…','Saving your request.','آپ کی درخواست محفوظ کی جا رہی ہے۔','आपका अनुरोध सेव हो रहा है।','submit'),draft:{...this.draft},rate:this.rate};}
+   if(confirmation(raw)){this.phase='submitting';return {...prompt('Request save ho rahi hai…','Saving your request.','آپ کی درخواست محفوظ کی جا رہی ہے۔','आपका अनुरोध सेव हो रहा है।','submit'),draft:{...this.draft},rate:this.rate,quotedBill:this.quotedBill};}
    return prompt('Request banane ke liye sirf "haan" ya "yes" kahein. Tabdeeli ke liye naya PC ya duration batayein; band karne ke liye "cancel".','Please say yes to create the request, tell me a new station or duration to change it, or say cancel.','درخواست بنانے کے لیے ہاں کہیں۔ تبدیلی کے لیے نیا اسٹیشن یا وقت بتائیں، یا منسوخ کہیں۔','अनुरोध बनाने के लिए हाँ कहें। बदलने के लिए नया स्टेशन या समय बताएं, या रद्द कहें।');
   }
   if(this.phase==='customer'&&!changed){

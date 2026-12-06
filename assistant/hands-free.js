@@ -1,3 +1,5 @@
+import {bookingPrice,stationPrices} from '../public/pricing.js';
+import {readPrices} from './pricing.js';
 import {randomBytes} from 'node:crypto';
 import * as database from '../storage.js';
 const failure=(message,status=403)=>Object.assign(new Error(message),{status,expose:true});
@@ -38,10 +40,11 @@ export function createHandsFree({db=database,clock=()=>Date.now()}={}){
    if(cancelled())throw failure('Request cancel ho gayi.');
    const start=clock(),end=start+minutes*60000;
    const request=await db.run("INSERT INTO requests(device_id,customer,minutes,status,created) VALUES(?,?,?,'approved',?)",device,customer,minutes,start);
-   const session=await db.run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by) VALUES(?,?,?,?,?,?)',device,customer,start,end,d.rate,user.id);
-   await db.run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',start,user.name,`Hands-free AUTO START ${d.name}: ${customer}, ${minutes} min, Rs ${Math.round(minutes/60*d.rate)}`);
+   const total=bookingPrice(stationPrices(await readPrices(db),d),minutes,d.rate);
+   const session=await db.run('INSERT INTO sessions(device_id,customer,start,end,rate,approved_by,booked_total) VALUES(?,?,?,?,?,?,?)',device,customer,start,end,d.rate,user.id,total);
+   await db.run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',start,user.name,`Hands-free AUTO START ${d.name}: ${customer}, ${minutes} min, Rs ${Math.round(total)}`);
    if(cancelled()||grant.expires<=clock())throw failure('Request cancel ya hands-free permission expire ho gayi.');
-   return {executed:true,booking:{deviceId:device,device:d.name,customer,minutes,bill:Math.round(minutes/60*d.rate),sessionId:Number(session.lastInsertRowid),requestId:Number(request.lastInsertRowid),start,end,deviceDelivery:'pending'}};
+   return {executed:true,booking:{deviceId:device,device:d.name,customer,minutes,bill:Math.round(total),sessionId:Number(session.lastInsertRowid),requestId:Number(request.lastInsertRowid),start,end,deviceDelivery:'pending'}};
   });
  }
  return {read,control,book};
