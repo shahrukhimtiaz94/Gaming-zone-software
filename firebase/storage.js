@@ -38,6 +38,7 @@ export async function all(sql,...v){
  if(sql==='SELECT * FROM sessions WHERE stopped IS NULL AND end>?')return rows('sessions',tableRef('sessions').where('end','>',v[0]),r=>r.stopped===null&&r.end>v[0]);
  if(sql==='SELECT * FROM devices ORDER BY id')return rows('devices',tableRef('devices').orderBy('id'),()=>true,(a,b)=>a.id-b.id);
  if(sql==="SELECT * FROM requests WHERE status='pending' ORDER BY id DESC")return rows('requests',tableRef('requests').where('status','==','pending').orderBy('id','desc'),r=>r.status==='pending',desc('id'),Infinity,()=>snapshot(tableRef('requests').where('status','==','pending')));
+ if(sql==='SELECT * FROM audit WHERE time>=? ORDER BY time DESC,id DESC LIMIT 101')return rows('audit',tableRef('audit').where('time','>=',v[0]).orderBy('time','desc').limit(101),r=>r.time>=v[0],(a,b)=>b.time-a.time||b.id-a.id,101);
  if(sql==='SELECT * FROM audit ORDER BY id DESC LIMIT 100')return rows('audit',tableRef('audit').orderBy('id','desc').limit(100),()=>true,desc('id'),100);
  if(sql.startsWith('SELECT sessions.*,users.name AS staff,devices.name AS device ')){
   const ref=tableRef('sessions');

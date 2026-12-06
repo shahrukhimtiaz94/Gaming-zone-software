@@ -16,7 +16,9 @@ Gemini free-tier availability, quotas, eligible models, regional restrictions an
 - Converse naturally about gaming-zone operations, customer service and business in English, Urdu, Hindi and Roman Urdu.
 - Read current station/session availability and pending requests from the actual database.
 - Calculate today, last seven days and current month reports using Pakistan calendar boundaries (Asia/Karachi). It distinguishes booked value, manually recorded payment credit and elapsed session time; those are not bank/cash audits or measured physical gaming.
-- Look up recent customer session history. Owner-only audit entries remain owner-only.
+- Read booked hours, elapsed hours, booked value and recorded payments separately for PC and PS5.
+- Look up recent customer session history and, for owners, activity logs for today, last seven days or this month.
+- Prepare owner confirmation cards to add, rename, archive, restore or change the hourly rate of a PC or PS5 station.
 - Prepare booking, approval, extension, stop, payment-marking and reject action cards. It asks for missing details before proposing a booking.
 
 For example: “Aaj kitne PCs chal rahe hain?”, “Ali ne kitna time khela?”, “Pichlay haftay ki earning batao”, “PC 5 Ahmed ke liye do ghante book kar do”, or “PC 3 ka aadha ghanta barhao”. Follow-up conversation is retained for eight text turns in the page's memory, not browser localStorage. An opt-in foreground browser wake-word mode is available; conversation context is not retained across reload/logout.
