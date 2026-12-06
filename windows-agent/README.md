@@ -18,7 +18,7 @@ This is a Windows PowerShell 5.1 **SYSTEM scheduled task**, not a compiled Windo
 5. Enter the PC key at the secure prompt, then choose a password for the new `NexusPlayer` account. The installer refuses to overwrite an existing account/install. It creates a disabled standard user, protects `%ProgramData%\NexusZone` with SYSTEM/Administrators-only ACLs, and registers `NexusZoneAgent` as a SYSTEM startup task. Do not give customers the administrator account or its password.
 6. Check Task Scheduler and dashboard status. Approve a short booking. On Windows choose `NexusPlayer` and enter its password. Approval enables sign-in; **it does not open the desktop automatically**. Repeat for other PCs using each station’s unique device ID/key shown in Settings. IDs are independent of display names; a new PC 11 may have ID 13. The installer accepts positive device IDs and validates the server mapping.
 
-The dashboard can create a timed booking even when an agent is offline. That is not proof of physical access. Check the agent's state before seating the player. Installer preflight briefly reports `blocked` before installation finishes; wait for version `0.3.0-win10-x64`.
+The dashboard can create a timed booking even when an agent is offline. That is not proof of physical access. Check the agent's state before seating the player. Installer preflight briefly reports `blocked` before installation finishes; wait for version `0.3.1-win10-x64`.
 
 ## Operating behaviour
 
@@ -68,3 +68,5 @@ Online multiplayer matches do not pause when Windows disconnects: they can keep 
 With PowerShell installed, run `pwsh -NoProfile -File windows-agent/Test-Lease.ps1` from the repository root (or `powershell.exe` on Windows). These execute the agent's shared monotonic timer policy, including network silence at expiry, approved extensions, revocation, in-transit expiry, malformed grants and wrong-device rejection. Cross-platform timer tests and syntax parsing do not validate native Windows disconnect/account APIs, automatic login or physical enforcement.
 
 Games stay in a shared Windows profile. Before a **different** customer uses the station, staff must have the previous player save and sign out of their games/accounts and explicitly sign out the retained Windows session. A new booking alone does not clean up another player's running game or credentials. Do not leave customer accounts open for the next player.
+
+The v0.3.1 agent polls about every 90 seconds while idle and 20 seconds during an active session. A new booking may take about 90 seconds to reach an idle PC. After HTTP 429, it waits five minutes, then increases the interval up to 30 minutes if quota errors persist. Local expiry enforcement continues throughout. Reinstall the agent on each paired PC to apply this change.

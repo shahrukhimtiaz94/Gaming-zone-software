@@ -13,6 +13,7 @@ import {manageDevices} from './assistant/devices.js';
 const chatAgent=createAgent({generate:createGeminiClient(),execute:zoneTools});
 const root=fileURLToPath(new URL('.',import.meta.url));
 const now=()=>Date.now();
+let firestoreCooldown;
 const log=(actor,action)=>run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',now(),actor,action);
 const active=id=>get('SELECT * FROM sessions WHERE device_id=? AND stopped IS NULL AND end>?',id,now());
 function respond(res,status,obj){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj));}
@@ -26,6 +27,10 @@ export default async function handler(req,res){try{
 res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','same-origin');
 const url=new URL(req.url,'http://localhost');
 if(!url.pathname.startsWith('/api/')){const file={'/':'index.html','/app.js':'app.js','/api-response.js':'api-response.js','/voice.js':'voice.js','/wake-word.js':'wake-word.js','/ai-agent.js':'ai-agent.js','/voice-dialogue.js':'voice-dialogue.js','/style.css':'style.css'}[url.pathname];if(!file){res.writeHead(404);return res.end();}res.setHeader('Content-Type',file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'text/html');return res.end(readFileSync(`${root}public/${file}`));}
+if(firestoreCooldown?.until>now()){
+ res.setHeader('Retry-After',String(Math.ceil((firestoreCooldown.until-now())/1000)));
+ return respond(res,429,firestoreCooldown.body);
+}
 let body={};
 if(req.method==='POST'){
  if(req.headers.origin&&req.headers.origin!==`${req.headers['x-forwarded-proto']==='https'?'https':'http'}://${req.headers.host}`)fail('Invalid origin',403);
@@ -74,7 +79,7 @@ if(route==='/api/agent/poll'&&req.method==='POST'){
  const sessionEnd=Number.isSafeInteger(body.sessionEnd)?body.sessionEnd:null;
  const seen=now();
  // Save state changes immediately and coalesce identical heartbeats.
- if(a.last_seen==null||seen-a.last_seen>=20000||a.state!==reported||a.version!==version||a.session_id!==sessionId||a.session_end!==sessionEnd){
+ if(a.last_seen==null||seen-a.last_seen>=120000||a.state!==reported||a.version!==version||a.session_id!==sessionId||a.session_end!==sessionEnd){
   await run('UPDATE agents SET last_seen=?,state=?,version=?,session_id=?,session_end=? WHERE device_id=? AND key_hash=?',seen,reported,version,sessionId,sessionEnd,a.device_id,a.key_hash);
  }
  if(a.state!==reported)await log(`Agent PC ${a.device_id}`,`Reported state: ${reported}`);
@@ -99,7 +104,7 @@ if(route==='/api/state'){
   all('SELECT * FROM sessions WHERE stopped IS NULL AND end>?',now())
  ]);
  const agentByDevice=new Map(agents.map(a=>[a.device_id,a]));const sessionByDevice=new Map(liveSessions.map(s=>[s.device_id,s]));
- const snapshots=devices.map(d=>{const a=agentByDevice.get(d.id);return {...d,session:sessionByDevice.get(d.id)||null,agent:a?{...a,online:a.last_seen!=null&&now()-a.last_seen<35000}:null};});
+ const snapshots=devices.map(d=>{const a=agentByDevice.get(d.id);return {...d,session:sessionByDevice.get(d.id)||null,agent:a?{...a,online:a.last_seen!=null&&now()-a.last_seen<240000}:null};});
  return respond(res,200,{devices:snapshots,allDevices:u.role==='owner'?allDevices:undefined,requests:await all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC"),sessions:url.searchParams.get('history')==='0'?undefined:hasHistoryRange?await all(historySql+' WHERE sessions.end>?'+historyOrder,historyFrom):await all(historySql+historyOrder),audit:url.searchParams.get('audit')==='0'?undefined:u.role==='owner'?await all('SELECT * FROM audit ORDER BY id DESC LIMIT 100'):[]});
 }
 if(req.method!=='POST')fail('Not found',404);
@@ -199,7 +204,7 @@ if(route==='/api/request'){
  await tx(async()=>{if(await get('SELECT id FROM users WHERE name=?',name))fail('Ye naam pehle se use ho raha hai',409);await credentials(name,body.password,'staff');await log(u.name,`Staff account created: ${name}`);});
 }else fail('Not found',404);
 respond(res,200,{ok:true});
-}catch(e){const problem=describeError(e);const reference=randomBytes(6).toString('hex');respond(res,problem.status,{error:problem.error,...(problem.code?{code:problem.code,reference}:{})});if(!e.expose||problem.status>=500)console.error('Request failed:',JSON.stringify({reference,code:e.code||e.name,route:new URL(req.url,'http://localhost').pathname,indexUrl:indexConsoleLink(e),location:safeErrorLocation(e)}));}}
+}catch(e){const problem=describeError(e);const reference=randomBytes(6).toString('hex');const responseBody={error:problem.error,...(problem.code?{code:problem.code,reference}:{})};if(problem.code==='FIREBASE_QUOTA_EXCEEDED'){firestoreCooldown={until:now()+60000,body:responseBody};res.setHeader('Retry-After','60');}respond(res,problem.status,responseBody);if(!e.expose||problem.status>=500)console.error('Request failed:',JSON.stringify({reference,code:e.code||e.name,route:new URL(req.url,'http://localhost').pathname,indexUrl:indexConsoleLink(e),location:safeErrorLocation(e)}));}}
 
 if(process.argv[1]&&fileURLToPath(import.meta.url)===resolve(process.argv[1])){
  await ready();

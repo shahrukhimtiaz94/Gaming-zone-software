@@ -63,6 +63,8 @@ $state = 'blocked'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $lease = New-NexusLease
 $nextPoll = 0.0
+$pollDelay = 5000
+$quotaDelay = 300000
 $pending = $null
 $content = $null
 $warned = $false
@@ -80,9 +82,12 @@ try {
     if ([int]$response.StatusCode -in @(401,403)) {
      Clear-NexusLease $lease
      Block-Account; $state='blocked'
+     $pollDelay=90000
     } elseif ($response.IsSuccessStatusCode) {
      $reply = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
      Set-NexusLease $lease $reply $config.device $sentAt $clock.Elapsed.TotalMilliseconds
+     $quotaDelay=300000
+     $pollDelay=if ($null -eq $reply.session) { 90000 } else { 20000 }
      if (-not (Test-NexusLeaseExpired $lease $clock.Elapsed.TotalMilliseconds)) {
       try {
        $null = Get-Account
@@ -95,9 +100,15 @@ try {
       }
       if ($lease.Deadline-$clock.Elapsed.TotalMilliseconds -gt 300000) { $warned=$false }
      } else { Block-Account; $state='blocked'; $warned=$false }
+    } elseif ([int]$response.StatusCode -eq 429) {
+     $pollDelay=$quotaDelay
+     $quotaDelay=[Math]::Min($quotaDelay*2,1800000)
+    } else {
+     $pollDelay=[Math]::Min([Math]::Max($pollDelay,5000)*2,90000)
     }
     # 5xx and other non-success responses never renew an existing deadline.
    } catch {
+$pollDelay=[Math]::Min([Math]::Max($pollDelay,5000)*2,90000)
     # Failed transport retains only the previous approval, never extends it.
     # Invalid parsed grants clear the lease in Set-NexusLease. Native failures report error.
     if (Test-NexusLeaseExpired $lease $clock.Elapsed.TotalMilliseconds) {
@@ -106,12 +117,12 @@ try {
    } finally {
     if ($null -ne $response) { $response.Dispose() }
     $content.Dispose(); $content=$null; $pending=$null
-    $nextPoll=$clock.Elapsed.TotalMilliseconds+5000
+    $nextPoll=$clock.Elapsed.TotalMilliseconds+$pollDelay+(Get-Random -Minimum 0 -Maximum 3000)
    }
   }
   if ($null -eq $pending -and $clock.Elapsed.TotalMilliseconds -ge $nextPoll) {
    $sentAt=$clock.Elapsed.TotalMilliseconds
-   $json=@{state=$state;version='0.3.0-win10-x64';sessionId=$lease.SessionId;sessionEnd=$lease.SessionEnd} | ConvertTo-Json -Compress
+   $json=@{state=$state;version='0.3.1-win10-x64';sessionId=$lease.SessionId;sessionEnd=$lease.SessionEnd} | ConvertTo-Json -Compress
    $content=New-Object System.Net.Http.StringContent($json,[Text.Encoding]::UTF8,'application/json')
    $pending=$client.PostAsync(($config.server.TrimEnd('/')+'/api/agent/poll'),$content)
   }
