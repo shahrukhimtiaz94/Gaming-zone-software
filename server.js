@@ -36,17 +36,6 @@ if(req.method==='POST'){
 }
 await ready();
 const route=url.pathname==='/api/index'?'/api/'+(url.searchParams.get('route')||(typeof req.query?.route==='string'?req.query.route:'')):url.pathname;
-const migrationWindow=process.env.VERCEL_ENV==='production';
-if(route==='/api/database-migration'&&req.method==='POST'){
- const migration=await import('./migration.js');
- if(!migration.authorizeMigration(req))fail('Not found',404);
- const transfer=body.transfer===true;
- if(transfer&&!migrationWindow)fail('Production migration only',403);
- return respond(res,200,await migration.migrateDatabase(transfer));
-}
-if(migrationWindow&&req.method==='POST'&&route!=='/api/agent/poll'){
- return respond(res,503,{code:'DATABASE_MIGRATION',error:'Database shift ho rahi hai. Thori dair mein dobara try karein.'});
-}
 await ready();
 if(route==='/api/status'){
  const u=await user(req);
@@ -86,10 +75,10 @@ if(route==='/api/agent/poll'&&req.method==='POST'){
  const sessionEnd=Number.isSafeInteger(body.sessionEnd)?body.sessionEnd:null;
  const seen=now();
  // Save state changes immediately and coalesce identical heartbeats.
- if(!migrationWindow&&(a.last_seen==null||seen-a.last_seen>=20000||a.state!==reported||a.version!==version||a.session_id!==sessionId||a.session_end!==sessionEnd)){
+ if(a.last_seen==null||seen-a.last_seen>=20000||a.state!==reported||a.version!==version||a.session_id!==sessionId||a.session_end!==sessionEnd){
   await run('UPDATE agents SET last_seen=?,state=?,version=?,session_id=?,session_end=? WHERE device_id=? AND key_hash=?',seen,reported,version,sessionId,sessionEnd,a.device_id,a.key_hash);
  }
- if(!migrationWindow&&a.state!==reported)await log(`Agent PC ${a.device_id}`,`Reported state: ${reported}`);
+ if(a.state!==reported)await log(`Agent PC ${a.device_id}`,`Reported state: ${reported}`);
  const session=await active(a.device_id);
  // Key may have been rotated/revoked while awaiting a database query.
  if(!(await get('SELECT device_id FROM agents WHERE device_id=? AND key_hash=?',a.device_id,a.key_hash)))fail('Device key revoked',401);

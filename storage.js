@@ -3,19 +3,24 @@ import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { parse } from 'pg-connection-string';
+import { supabasePostgresConfig } from './supabase-postgres.js';
 
 const context = new AsyncLocalStorage();
-const firestoreMode = process.env.DATABASE_PROVIDER === 'firestore';
+const provider = process.env.VERCEL_ENV === 'production' ? 'supabase' : process.env.DATABASE_PROVIDER;
+const supabaseMode = provider === 'supabase';
+const firestoreMode = provider === 'firestore';
 const firebase = firestoreMode ? await import('./firebase/storage.js') : null;
-const remote = !firestoreMode && Boolean(process.env.DATABASE_URL);
+const databaseUrl = supabaseMode ? process.env.POSTGRES_URL : process.env.DATABASE_URL;
+if (supabaseMode && !databaseUrl) throw new Error('POSTGRES_URL is required for Supabase');
+const remote = !firestoreMode && Boolean(databaseUrl);
 if (process.env.VERCEL && !remote && !firestoreMode) throw new Error('DATABASE_URL is required on Vercel unless DATABASE_PROVIDER=firestore; local SQLite is not persistent there.');
 let sqlite, pool, initialization;
 let queue = Promise.resolve();
 if (remote) {
   pg.types.setTypeParser(20, Number); // application IDs and millisecond timestamps fit safe integers
-  const config = parse(process.env.DATABASE_URL);
+  const config = supabaseMode ? supabasePostgresConfig(databaseUrl) : parse(databaseUrl);
   const loopback = ['localhost','127.0.0.1','::1'].includes(config.host);
-  const localTest = !process.env.VERCEL && loopback && new URL(process.env.DATABASE_URL).searchParams.get('sslmode') === 'disable';
+  const localTest = !process.env.VERCEL && loopback && new URL(databaseUrl).searchParams.get('sslmode') === 'disable';
   // Do not inherit sslmode=require's permissive verification. Production always verifies TLS.
   config.ssl = localTest ? false : { ...(typeof config.ssl === 'object' ? config.ssl : {}), rejectUnauthorized: true };
   pool = new pg.Pool({ ...config, max: 3, connectionTimeoutMillis: 10000, idleTimeoutMillis: 10000 });
@@ -79,6 +84,10 @@ export async function tx(fn) {
 }
 async function initialize() {
   await tx(async () => {
+    if (supabaseMode) {
+      const { rows: [schema] } = await context.getStore().query("SELECT to_regclass('nexus_zone.users') AS users");
+      if (!schema.users || !(await get('SELECT id FROM users LIMIT 1'))) throw new Error('Supabase Gaming Zone data is missing');
+    }
     if (remote) await context.getStore().query('CREATE SCHEMA IF NOT EXISTS nexus_zone');
     const id = remote ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY';
     const time = remote ? 'BIGINT' : 'INTEGER';
