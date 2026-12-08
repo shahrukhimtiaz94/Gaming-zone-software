@@ -7,9 +7,10 @@ import { get, all, run, tx, ready } from './storage.js';
 import { describeError, indexConsoleLink, safeErrorLocation } from './errors.js';
 import { synthesizeUrdu } from './firebase/speech.js';
 import {createAgent,createGeminiClient} from './assistant/gemini.js';
-import {zoneTools,supportedActions} from './assistant/tools.js';
+import {zoneTools,supportedActions,ownerActions} from './assistant/tools.js';
 import {handsFree} from './assistant/hands-free.js';
 import {manageDevices} from './assistant/devices.js';
+const buttonOnlyActions=new Set(['staff','device-key']);
 const chatAgent=createAgent({generate:createGeminiClient(),execute:zoneTools});
 const root=fileURLToPath(new URL('.',import.meta.url));
 const now=()=>Date.now();
@@ -18,6 +19,12 @@ const active=id=>get('SELECT * FROM sessions WHERE device_id=? AND stopped IS NU
 function respond(res,status,obj){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj));}
 function fail(message,status=400){throw Object.assign(new Error(message),{status,expose:true});}
 function user(req){const token=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('zone='))?.slice(5);return get('SELECT users.* FROM tokens JOIN users ON users.id=tokens.user_id WHERE token=? AND expires>?',token||'',now());}
+async function dispatchAssistantAction(req,action,payload){
+ let status=0,captured;
+ await handler({url:'/api/'+action,method:'POST',headers:req.headers,socket:req.socket,body:payload},{setHeader(){},writeHead(code){status=code;},end(text){captured=JSON.parse(text);}});
+ if(status<200||status>=300)throw Object.assign(new Error(captured?.error||'Action failed'),{status:status||503,expose:true});
+ return captured;
+}
 async function credentials(name,password,role){const salt=randomBytes(16).toString('hex');await run('INSERT INTO users(name,role,salt,hash) VALUES(?,?,?,?)',name,role,salt,scryptSync(password,salt,64).toString('hex'));}
 function validatePassword(p){if(typeof p!=='string'||p.length<12||p.length>200)fail('Password kam az kam 12 characters ka rakhein.');}
 const secureCookie=()=>process.env.COOKIE_SECURE==='1'||Boolean(process.env.VERCEL)?'; Secure':'';
@@ -107,7 +114,7 @@ if(req.method!=='POST')fail('Not found',404);
 if(route==='/api/devices'){return respond(res,200,await manageDevices(body,u));}
 if(route==='/api/assistant/handsfree'){
  const token=(req.headers.cookie||'').match(/(?:^|;\s*)zone=([^;]+)/)?.[1]||'';
- return respond(res,200,await handsFree.control(body.mode,body.lease,u,createHash('sha256').update(token).digest('hex')));
+ return respond(res,200,await handsFree.control(body.mode,body.lease,u,createHash('sha256').update(token).digest('hex'),body.ownerControls));
 }
 if(route==='/api/assistant/chat'){
  if(!process.env.GEMINI_API_KEY)throw Object.assign(new Error('Real AI agent ke liye Vercel mein GEMINI_API_KEY securely add karein. Key chat mein share na karein.'),{status:503,expose:true,code:'AI_NOT_CONFIGURED'});
@@ -123,7 +130,19 @@ if(route==='/api/assistant/chat'){
  const grant=await handsFree.read(body.handsFreeLease,u,sessionHash);
  if(body.handsFreeLease&&!grant)throw Object.assign(new Error('Hands-free permission off/expired hai. Dobara enable karein.'),{status:403,expose:true,code:'HANDS_FREE_EXPIRED'});
  let disconnected=false;const onClose=()=>{if(!res.writableEnded)disconnected=true;};res.once?.('close',onClose);
- try{return respond(res,200,await chatAgent({message:body.message,history:body.history||[],user:{id:u.id,name:u.name,role:u.role},autoBook:grant?args=>handsFree.book(grant.id,u,sessionHash,args,{cancelled:()=>disconnected,sessionValid:async()=>(await user(req))?.id===u.id}):null}));}
+ const autoOwner=grant?.ownerControls?args=>{
+  if(buttonOnlyActions.has(args.action))return zoneTools('prepare_action',args,u);
+  return tx(async()=>{
+   const current=await handsFree.read(grant.id,u,sessionHash);
+   if(disconnected||!current?.ownerControls||(await user(req))?.role!=='owner')fail('Owner voice permission off ya expired hai',403);
+   const {action,payload,summary}=await zoneTools.describe(args,u);
+   const result=await dispatchAssistantAction(req,action,payload);
+   if(disconnected||current.expires<=now())fail('Owner voice permission off ya expired hai',403);
+   await log(u.name,'Maya voice action: '+action);
+   return {executed:true,operation:{action,summary,message:result.message||'Action server par apply ho gayi.'}};
+  });
+ }:null;
+ try{return respond(res,200,await chatAgent({message:body.message,history:body.history||[],user:{id:u.id,name:u.name,role:u.role},autoOwner,autoBook:grant?args=>handsFree.book(grant.id,u,sessionHash,args,{cancelled:()=>disconnected,sessionValid:async()=>(await user(req))?.id===u.id}):null}));}
  finally{res.off?.('close',onClose);}
 }
 if(route==='/api/assistant/confirm'){
@@ -133,10 +152,10 @@ if(route==='/api/assistant/confirm'){
   if(!proposed||proposed.user_id!==u.id)fail('Action aapke account ki nahi ya available nahi',403);
   if(proposed.consumed||proposed.expires<=now())fail('Action expire ya pehle apply ho chuki. AI se naya action poochein.',409);
   if(!supportedActions.has(proposed.action))fail('Action allowed nahi',403);
-  if(proposed.action==='pay'&&u.role!=='owner')fail('Owner only',403);
-  let status=0,captured;
-  await handler({url:'/api/'+proposed.action,method:'POST',headers:req.headers,socket:req.socket,body:JSON.parse(proposed.payload)}, {setHeader(){},writeHead(code){status=code;},end(text){captured=JSON.parse(text);}});
-  if(status<200||status>=300)throw Object.assign(new Error(captured?.error||'Action failed'),{status:status||503,expose:true});
+  if(ownerActions.has(proposed.action)&&u.role!=='owner')fail('Owner only',403);
+  const payload=JSON.parse(proposed.payload);
+  if(proposed.action==='staff')payload.password=body.password;
+  const captured=await dispatchAssistantAction(req,proposed.action,payload);
   await run('UPDATE assistant_actions SET consumed=1 WHERE id=?',proposed.id);
   await log(u.name,`AI action confirmed by staff button: ${proposed.action}`);
   return {ok:true,action:proposed.action,result:captured,message:proposed.action==='request'?'Pending booking request save ho gayi. Staff approval abhi baqi hai.':'Action server par apply ho gayi. Dashboard status check karein; device delivery alag hai.'};

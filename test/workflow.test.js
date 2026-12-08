@@ -16,7 +16,8 @@ test('authenticated booking, authorization, billing and durable history',async()
  if(emulator){assert.match(emulator,/^127\.0\.0\.1:\d+$/);assert.ok(!database,'Choose one test backend');testEnv.DATABASE_PROVIDER='firestore';testEnv.FIREBASE_PROJECT_ID='demo-nexus-zone-test';testEnv.FIRESTORE_EMULATOR_HOST=emulator;delete testEnv.GOOGLE_APPLICATION_CREDENTIALS;const r=await fetch(`http://${emulator}/emulator/v1/projects/demo-nexus-zone-test/databases/(default)/documents`,{method:'DELETE'});assert.equal(r.status,200);}
  let proc,indexFailures=0;
  if(process.env.NEXUS_TEST_MISSING_INDEX)assert.ok(emulator,'Index failure injection requires emulator');
- const start=()=>new Promise((resolve,reject)=>{proc=spawn(process.execPath,process.env.NEXUS_TEST_MISSING_INDEX?['--import','./scripts/missing-index-hook.mjs','server.js']:['server.js'],{env:{...testEnv,DATA_DIR:dir,PORT:String(port),SETUP_KEY:'test-only-key'}});proc.stderr.on('data',chunk=>{const line=chunk.toString();indexFailures+=(line.match(/TEST_MISSING_COMPOSITE_INDEX/g)||[]).length;if(!line.includes('ExperimentalWarning')&&!line.includes('TEST_MISSING_COMPOSITE_INDEX'))process.stderr.write(line);});proc.stdout.once('data',resolve);proc.once('error',reject);proc.once('exit',code=>reject(Error('Server exited '+code)));});
+ const providerHook='data:text/javascript;base64,'+Buffer.from("const realFetch=globalThis.fetch;globalThis.fetch=async (url,options)=>{if(!String(url).startsWith('https://generativelanguage.googleapis.com/'))return realFetch(url,options);const body=JSON.parse(options.body);const first=body.contents[0].parts[0].text;const response=body.contents.length===1?{functionCall:{name:'prepare_action',args:JSON.parse(first)}}:{text:JSON.stringify({reply:'Checked',speech:{ur:'Checked',hi:'Checked',en:'Checked'}})};return Response.json({candidates:[{content:{role:'model',parts:[response]}}]});};").toString('base64');
+ const start=()=>new Promise((resolve,reject)=>{proc=spawn(process.execPath,['--import',providerHook,...(process.env.NEXUS_TEST_MISSING_INDEX?['--import','./scripts/missing-index-hook.mjs']:[]),'server.js'],{env:{...testEnv,DATA_DIR:dir,PORT:String(port),SETUP_KEY:'test-only-key',GEMINI_API_KEY:'test-only-key',GEMINI_MODEL:'gemini-test'}});proc.stderr.on('data',chunk=>{const line=chunk.toString();indexFailures+=(line.match(/TEST_MISSING_COMPOSITE_INDEX/g)||[]).length;if(!line.includes('ExperimentalWarning')&&!line.includes('TEST_MISSING_COMPOSITE_INDEX'))process.stderr.write(line);});proc.stdout.once('data',resolve);proc.once('error',reject);proc.once('exit',code=>reject(Error('Server exited '+code)));});
  const call=async(path,body,cookie,bearer)=>{const r=await fetch(`http://127.0.0.1:${port}/api/${process.env.NEXUS_TEST_REWRITE?"index?route="+encodeURIComponent(path.split('?')[0])+(path.includes('?')?'&'+path.split('?')[1]:''):path}`,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...(bearer?{Authorization:'Bearer '+bearer}:{})},...(body?{body:JSON.stringify(body)}:{})});return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};};
  try{await start();assert.equal((await call('state')).status,401);assert.equal((await call('setup',{key:'wrong',name:'owner',password:'long-password-123'})).status,403);
  assert.equal((await call('setup',{key:'test-only-key',name:'owner',password:'long-password-123'})).status,200);
@@ -146,6 +147,23 @@ test('authenticated booking, authorization, billing and durable history',async()
  // A rejected business transaction must discard staged writes and release Firestore locks.
  await assert.rejects(promisify(execFile)(process.execPath,['--input-type=module','-e',`import * as db from './storage.js';await db.ready();await db.tx(async()=>{await db.run('INSERT INTO requests(device_id,customer,minutes,created) VALUES(?,?,?,?)',7,'rollback-check',30,Date.now());throw Object.assign(new Error('Expected business rejection'),{expose:true,status:409});});`],{env:{...testEnv,DATA_DIR:dir}}));
  assert.ok(!(await call('state',null,owner)).data.requests.some(r=>r.customer==='rollback-check'));
+ const ownerVoice=(await call('assistant/handsfree',{mode:'enable',ownerControls:true},owner)).data.lease;
+ const staffVoice=(await call('assistant/handsfree',{mode:'enable',ownerControls:true},staff)).data.lease;
+ const voiceAction=(action,lease=ownerVoice,cookie=owner)=>call('assistant/chat',{message:JSON.stringify(action),handsFreeLease:lease},cookie);
+ const rateChange={action:'devices',mode:'update',device:10,rate:425};
+ assert.deepEqual((await voiceAction(rateChange,staffVoice,staff)).data.executions,[]);
+ const changed=await voiceAction(rateChange);assert.equal(changed.status,200);assert.equal(changed.data.executions[0].action,'devices');
+ assert.equal((await call('state?history=0&audit=0',null,owner)).data.devices.find(d=>d.id===10).rate,425);
+ const staffCard=(await voiceAction({action:'staff',name:'voice-operator'})).data.actions[0];assert.equal(staffCard.action,'staff');
+ assert.equal((await call('assistant/confirm',{id:staffCard.id},owner)).status,400);
+ assert.equal((await call('assistant/confirm',{id:staffCard.id,password:'voice-only-password'},owner)).status,200);
+ assert.equal((await call('login',{name:'voice-operator',password:'voice-only-password'})).status,200);
+ const ps5=(await voiceAction({action:'request',device:11,customer:'Voice PS5 player',minutes:30})).data.executions[0];assert.equal(ps5.deviceId,11);
+ assert.equal((await voiceAction({action:'extend',id:ps5.sessionId,minutes:15})).data.executions[0].action,'extend');
+ assert.equal((await voiceAction({action:'pay',id:ps5.sessionId})).data.executions[0].action,'pay');
+ assert.equal((await voiceAction({action:'stop',id:ps5.sessionId})).data.executions[0].action,'stop');
+ await call('assistant/handsfree',{mode:'disable',lease:ownerVoice},owner);
+ assert.equal((await voiceAction(rateChange)).status,403);
  const logoutLease=(await call('assistant/handsfree',{mode:'enable'},owner)).data.lease;
  if(process.env.NEXUS_TEST_MISSING_INDEX)assert.ok(indexFailures>=4,'Must actually exercise composite-index fallback');
  assert.equal((await call('logout',{},owner)).status,200);assert.equal((await call('state',null,owner)).status,401);

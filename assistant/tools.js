@@ -1,7 +1,8 @@
 import {randomBytes} from 'node:crypto';
 import * as database from '../storage.js';
 export const reportSQL='SELECT sessions.*,users.name AS staff,devices.name AS device FROM sessions JOIN users ON users.id=approved_by JOIN devices ON devices.id=device_id ORDER BY sessions.start DESC,sessions.id DESC LIMIT 5000';
-export const supportedActions=new Set(['request','approve','extend','stop','pay','reject']);
+export const ownerActions=new Set(['pay','devices','device-key','staff']);
+export const supportedActions=new Set(['request','approve','extend','stop','reject',...ownerActions]);
 const toolError=message=>Object.assign(new Error(message),{expose:true});
 const bill=s=>(s.end-s.start)/3600000*s.rate;
 export function periodStart(period,time=Date.now()){
@@ -10,10 +11,25 @@ export function periodStart(period,time=Date.now()){
 }
 export function createZoneTools({db=database,clock=()=>Date.now()}={}){
  const active=id=>db.get('SELECT * FROM sessions WHERE device_id=? AND stopped IS NULL AND end>?',id,clock());
- async function prepare(args,user){
-  const action=args.action;if(!supportedActions.has(action))throw toolError('Action supported nahi.');if(action==='pay'&&user.role!=='owner')throw toolError('Payment marking sirf owner kar sakta hai.');
+ async function describe(args,user){
+  const action=args.action;if(!supportedActions.has(action))throw toolError('Action supported nahi.');if(ownerActions.has(action)&&user.role!=='owner')throw toolError('Ye action sirf owner kar sakta hai.');
   let payload,summary;
-  if(action==='request'){
+  if(action==='devices'){
+   const mode=args.mode;
+   if(!['add','update','archive','restore'].includes(mode))throw toolError('Station operation valid nahi.');
+   const d=mode==='add'?null:await db.get('SELECT * FROM devices WHERE id=?',Number(args.device));
+   if(mode!=='add'&&!d)throw toolError('Station nahi mila.');
+   payload={mode,id:d?.id,name:args.name??d?.name,kind:args.kind,rate:args.rate??d?.rate};
+   summary=mode==='archive'||mode==='restore'?mode.toUpperCase()+': '+d.name:mode.toUpperCase()+': '+payload.name+', Rs '+payload.rate+'/hour';
+  }else if(action==='staff'){
+   const name=String(args.name||'').trim();
+   if(!name||name.length>80)throw toolError('Staff ka valid naam chahiye.');
+   payload={name};summary='Create staff account: '+name+'. Password dashboard mein enter karein.';
+  }else if(action==='device-key'){
+   const d=await db.get("SELECT * FROM devices WHERE id=? AND kind='PC'",Number(args.device));
+   if(!d||d.archived||!['rotate','revoke'].includes(args.mode))throw toolError('Active PC aur rotate/revoke action chahiye.');
+   payload={device:d.id,revoke:args.mode==='revoke'};summary=args.mode.toUpperCase()+': '+d.name+'. Purani pairing key revoke hogi.';
+  }else if(action==='request'){
    const device=Number(args.device),minutes=Number(args.minutes),customer=String(args.customer||'').trim();
    if(!Number.isInteger(device)||!Number.isInteger(minutes)||minutes<5||minutes>720||!customer||customer.length>80)throw toolError('Valid station, customer name aur 5–720 minutes chahiye.');
    const d=await db.get('SELECT * FROM devices WHERE id=?',device);if(!d||d.archived)throw toolError('Active station nahi mila.');if(await active(device))throw toolError('Station busy hai. Doosra PC choose karein.');
@@ -30,6 +46,10 @@ export function createZoneTools({db=database,clock=()=>Date.now()}={}){
    }else if(action==='pay')summary=`${d.name}: ${s.customer}. Rs ${Math.round(Math.max(0,bill(s)-(s.paid_amount||0)))} balance ko received mark karein. Pehle asli payment check karein.`;
    else{if(s.stopped!==null||s.end<=clock())throw toolError('Active session nahi mila.');summary=`STOP ${d.name}: ${s.customer}. Full booked bill retained rahega.`;}
   }
+  return {action,payload,summary};
+ }
+ async function prepare(args,user){
+  const {action,payload,summary}=await describe(args,user);
   const id=randomBytes(24).toString('hex'),expires=clock()+300000;
   await db.tx(async()=>{
    await db.run('INSERT INTO assistant_actions(id,user_id,action,payload,expires,consumed) VALUES(?,?,?,?,?,?)',id,user.id,action,JSON.stringify(payload),expires,0);
@@ -37,10 +57,11 @@ export function createZoneTools({db=database,clock=()=>Date.now()}={}){
   });
   return {id,action,summary,expires};
  }
- return async function execute(name,args,user){
+ async function execute(name,args,user){
   if(name==='zone_overview'){
-   const devices=(await db.all('SELECT * FROM devices ORDER BY id')).filter(d=>!d.archived);
-   return {stations:await Promise.all(devices.map(async d=>{const s=await active(d.id);return {id:d.id,name:d.name,kind:d.kind,rate:d.rate,status:s?'busy':'available',session:s?{id:s.id,customer:s.customer,end:s.end,minutesLeft:Math.max(0,Math.ceil((s.end-clock())/60000))}:null};})),pendingRequests:(await db.all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC")).slice(0,30),note:'Availability is booking status. Native Windows enforcement remains unverified; PS5 physical control is not implemented.'};
+   const catalog=await db.all('SELECT * FROM devices ORDER BY id');
+   const devices=catalog.filter(d=>!d.archived);
+   return {archivedStations:user.role==='owner'?catalog.filter(d=>d.archived).map(({id,name,kind,rate})=>({id,name,kind,rate})):undefined,stations:await Promise.all(devices.map(async d=>{const s=await active(d.id);return {id:d.id,name:d.name,kind:d.kind,rate:d.rate,status:s?'busy':'available',session:s?{id:s.id,customer:s.customer,end:s.end,minutesLeft:Math.max(0,Math.ceil((s.end-clock())/60000))}:null};})),pendingRequests:(await db.all("SELECT * FROM requests WHERE status='pending' ORDER BY id DESC")).slice(0,30),note:'Availability is booking status. Native Windows enforcement remains unverified; PS5 physical control is not implemented.'};
   }
   if(name==='usage_report'){
    if(!['today','week','month'].includes(args.period))throw toolError('Period today, week ya month hona chahiye.');
@@ -59,6 +80,7 @@ export function createZoneTools({db=database,clock=()=>Date.now()}={}){
   if(name==='activity_log'){if(user.role!=='owner')throw toolError('Audit log owner-only hai.');return {entries:(await db.all('SELECT * FROM audit ORDER BY id DESC LIMIT 100')).slice(0,20)};}
   if(name==='prepare_action')return {confirmationRequired:true,card:await prepare(args,user)};
   throw toolError('Tool allowed nahi hai.');
- };
+ }
+ return Object.assign(execute,{describe});
 }
 export const zoneTools=createZoneTools();

@@ -7,15 +7,15 @@ export function createHandsFree({db=database,clock=()=>Date.now()}={}){
   const row=await db.get('SELECT * FROM assistant_actions WHERE id=?',id);
   if(!row||row.action!=='handsfree_booking'||row.user_id!==user.id||row.consumed||row.expires<=clock())return null;
   try{if(JSON.parse(row.payload).sessionHash!==sessionHash)return null;}catch{return null;}
-  return row;
+  return {...row,ownerControls:user.role==='owner'&&JSON.parse(row.payload).ownerControls===true};
  }
- async function control(mode,id,user,sessionHash){
+ async function control(mode,id,user,sessionHash,ownerControls=false){
   if(!['owner','staff'].includes(user.role))throw failure('Staff login chahiye.');
   return db.tx(async()=>{
    if(mode==='enable'){
     const lease=randomBytes(24).toString('hex'),expires=clock()+60000;
-    await db.run('INSERT INTO assistant_actions(id,user_id,action,payload,expires,consumed) VALUES(?,?,?,?,?,?)',lease,user.id,'handsfree_booking',JSON.stringify({sessionHash}),expires,0);
-    await db.run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',clock(),user.name,'Hands-free PC auto-booking enabled for this login/tab');
+    await db.run('INSERT INTO assistant_actions(id,user_id,action,payload,expires,consumed) VALUES(?,?,?,?,?,?)',lease,user.id,'handsfree_booking',JSON.stringify({sessionHash,ownerControls:user.role==='owner'&&ownerControls===true}),expires,0);
+    await db.run('INSERT INTO audit(time,actor,action) VALUES(?,?,?)',clock(),user.name,ownerControls===true&&user.role==='owner'?'Hands-free owner controls enabled':'Hands-free PC auto-booking enabled for this login/tab');
     return {lease,expires};
    }
    const row=await read(id,user,sessionHash);
@@ -33,7 +33,8 @@ export function createHandsFree({db=database,clock=()=>Date.now()}={}){
    if(cancelled()||!(await sessionValid())||!grant)throw failure('Hands-free off/expired hai. Auto-booking nahi ho sakti.');
    const device=Number(args.device),minutes=Number(args.minutes),customer=String(args.customer||'').trim();
    if(!Number.isInteger(device)||!Number.isInteger(minutes)||minutes<5||minutes>720||!customer||customer.length>80)throw failure('PC number, customer naam aur 5–720 minutes chahiye.',400);
-   const d=await db.get("SELECT * FROM devices WHERE id=? AND kind='PC'",device);if(!d||d.archived)throw failure('Auto-booking sirf active PCs ke liye hai.',400);
+   const d=await db.get('SELECT * FROM devices WHERE id=?',device);
+   if(!d||d.archived||(!grant.ownerControls&&d.kind!=='PC'))throw failure('Active station aur booking permission chahiye.',400);
    if(await db.get('SELECT * FROM sessions WHERE device_id=? AND stopped IS NULL AND end>?',device,clock()))throw failure('PC busy hai. Doosra PC batayein.',409);
    if(cancelled())throw failure('Request cancel ho gayi.');
    const start=clock(),end=start+minutes*60000;
