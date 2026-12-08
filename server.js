@@ -36,6 +36,12 @@ if(req.method==='POST'){
 }
 await ready();
 const route=url.pathname==='/api/index'?'/api/'+(url.searchParams.get('route')||(typeof req.query?.route==='string'?req.query.route:'')):url.pathname;
+if(route==='/api/database-migration'&&req.method==='POST'){
+ const migration=await import('./migration.js');
+ if(!migration.authorizeMigration(req))fail('Not found',404);
+ return respond(res,200,await migration.migrateDatabase(false));
+}
+await ready();
 if(route==='/api/status'){
  const u=await user(req);
  return respond(res,200,{setup:!(await get('SELECT id FROM users LIMIT 1')),user:u?{name:u.name,role:u.role}:null});
