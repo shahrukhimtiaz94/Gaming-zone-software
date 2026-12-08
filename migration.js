@@ -53,6 +53,7 @@ export async function migrateDatabase(transfer) {
     if (!transfer) return { sourceOwnerFound: true, targetInitialized: destination.initialized };
     if (destination.initialized) throw new Error('Target schema already exists');
 
+    phase = 'firestore_snapshot';
     const snapshot = await source.runTransaction(async tx => {
       const result = {};
       for (const table of Object.keys(tables)) {
@@ -65,6 +66,7 @@ export async function migrateDatabase(transfer) {
       throw new Error('Source data incomplete');
     }
 
+    phase = 'supabase_import';
     await target.query('BEGIN');
     try {
       await target.query('SELECT pg_advisory_xact_lock(72702219)');
@@ -87,7 +89,7 @@ export async function migrateDatabase(transfer) {
         counts[table] = verification.count;
       }
       for (const table of serialTables) {
-        const highest = Math.max(snapshot.counters[table] || 0, ...snapshot[table].map(row => row.id), 0);
+        const highest = snapshot[table].reduce((max, row) => Math.max(max, row.id), snapshot.counters[table] || 0);
         await target.query("SELECT setval(pg_get_serial_sequence($1, 'id'), $2, $3)", ['nexus_zone.' + table, Math.max(highest, 1), highest > 0]);
       }
       await target.query('COMMIT');
@@ -97,8 +99,7 @@ export async function migrateDatabase(transfer) {
       throw error;
     }
   } catch (error) {
-    if (transfer) throw error;
-    return { phase, code: /^[A-Z0-9_]{1,40}$/i.test(String(error.code)) && error.code ? error.code : 'UNKNOWN' };
+    return { failed: true, phase, code: /^[A-Z0-9_]{1,40}$/i.test(String(error.code)) && error.code ? error.code : 'UNKNOWN' };
   } finally {
     if (target) await target.end().catch(() => {});
   }
