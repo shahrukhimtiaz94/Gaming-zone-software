@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { initializeFirestore } from 'firebase-admin/firestore';
 import pg from 'pg';
-import { parse } from 'pg-connection-string';
+import { supabasePostgresConfig } from './supabase-postgres.js';
 import { getFirebaseAdminApp } from './firebase/admin.js';
 
 const acceptedKey = Buffer.from('0dbbe74de014a4902696ccbe97841b71df8f76dfc6862bbda0e507fcca0be95c', 'hex');
@@ -36,15 +36,14 @@ function normalize(table, row) {
 export async function migrateDatabase(transfer) {
   const url = process.env.POSTGRES_URL;
   if (!url) return { error: 'SUPABASE_POSTGRES_URL_MISSING' };
-  const config = parse(url);
-  if (!/\.(?:supabase\.com|supabase\.co)$/.test(config.host)) return { error: 'SUPABASE_HOST_UNEXPECTED' };
+  const config = supabasePostgresConfig(url);
   let phase = 'firestore_initialization';
   let target;
   try {
   const source = initializeFirestore(getFirebaseAdminApp(), { preferRest: true }, process.env.FIREBASE_DATABASE_ID || '(default)');
   const root = source.collection('nexus_zone').doc('gaming-zone');
   phase = 'supabase_connection';
-  target = new pg.Client({ ...config, ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 6000, statement_timeout: 12000 });
+  target = new pg.Client({ ...config, connectionTimeoutMillis: 6000, query_timeout: 12000 });
   await target.connect();
     phase = 'supabase_schema_check';
     const { rows: [destination] } = await target.query("SELECT to_regnamespace('nexus_zone') IS NOT NULL AS initialized");
