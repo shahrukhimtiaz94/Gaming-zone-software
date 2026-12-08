@@ -35,17 +35,22 @@ function normalize(table, row) {
 
 export async function migrateDatabase(transfer) {
   const url = process.env.POSTGRES_URL;
-  if (!url) throw new Error('Supabase POSTGRES_URL missing');
+  if (!url) return { error: 'SUPABASE_POSTGRES_URL_MISSING' };
   const config = parse(url);
-  if (!/\.(?:supabase\.com|supabase\.co)$/.test(config.host)) throw new Error('Supabase host required');
+  if (!/\.(?:supabase\.com|supabase\.co)$/.test(config.host)) return { error: 'SUPABASE_HOST_UNEXPECTED' };
+  let phase = 'firestore_initialization';
+  let target;
+  try {
   const source = initializeFirestore(getFirebaseAdminApp(), { preferRest: true }, process.env.FIREBASE_DATABASE_ID || '(default)');
   const root = source.collection('nexus_zone').doc('gaming-zone');
-  const target = new pg.Client({ ...config, ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 6000, statement_timeout: 12000 });
+  phase = 'supabase_connection';
+  target = new pg.Client({ ...config, ssl: { rejectUnauthorized: true }, connectionTimeoutMillis: 6000, statement_timeout: 12000 });
   await target.connect();
-  try {
+    phase = 'supabase_schema_check';
     const { rows: [destination] } = await target.query("SELECT to_regnamespace('nexus_zone') IS NOT NULL AS initialized");
+    phase = 'firestore_owner_check';
     const owner = await root.collection('users').where('role', '==', 'owner').select('id').limit(1).get();
-    if (owner.empty) throw new Error('Source owner missing');
+    if (owner.empty) return { error: 'SOURCE_OWNER_MISSING' };
     if (!transfer) return { sourceOwnerFound: true, targetInitialized: destination.initialized };
     if (destination.initialized) throw new Error('Target schema already exists');
 
@@ -92,7 +97,10 @@ export async function migrateDatabase(transfer) {
       await target.query('ROLLBACK');
       throw error;
     }
+  } catch (error) {
+    if (transfer) throw error;
+    return { phase, code: /^[A-Z0-9_]{1,40}$/i.test(String(error.code)) && error.code ? error.code : 'UNKNOWN' };
   } finally {
-    await target.end();
+    if (target) await target.end().catch(() => {});
   }
 }
